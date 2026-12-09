@@ -41,6 +41,7 @@ class MutationVerb(StrEnum):
     """A mutation a session command can ask OpenCode to perform."""
 
     DELETE = "delete"
+    RELOCATE = "relocate"
 
     @property
     def past_tense(self) -> str:
@@ -50,6 +51,7 @@ class MutationVerb(StrEnum):
 
 _PAST_TENSE = {
     MutationVerb.DELETE: "deleted",
+    MutationVerb.RELOCATE: "relocated",
 }
 
 
@@ -116,7 +118,28 @@ def run_mutation(
             f"`sessions list` output into `sessions {verb}`"
         )
 
-    targets = resolver.resolve_all(selectors)
+    apply_mutation(
+        database_path,
+        resolver.resolve_all(selectors),
+        output_format=output_format,
+        verb=verb,
+        apply=apply,
+        confirm=confirm,
+        piped=piped,
+    )
+
+
+def apply_mutation(
+    database_path: Path,
+    targets: Sequence[Session],
+    *,
+    output_format: OutputFormat,
+    verb: MutationVerb,
+    apply: Callable[[OpencodeServer, Session], None],
+    confirm: bool,
+    piped: bool = False,
+) -> None:
+    """Confirm, apply ``apply`` to each already selected session, and report."""
     if confirm:
         _confirm(targets, verb=verb, piped=piped)
 

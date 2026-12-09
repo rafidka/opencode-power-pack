@@ -44,7 +44,7 @@ class _FakeApi:
                 stderr="HTTP 404 Not Found\n",
                 code=1,
             )
-        if method == "delete":
+        if method == "delete" or (method == "post" and path.endswith("/move")):
             return _completed(command, stdout=True)
         return _completed(
             command,
@@ -81,6 +81,22 @@ def test_deletes_through_the_v2_session_endpoint(
     assert api.commands == [
         ["/usr/bin/opencode", "api", "get", "/api/info"],
         ["/usr/bin/opencode", "api", "delete", "/api/session/ses_one"],
+    ]
+
+
+def test_moves_through_the_v2_session_endpoint(
+    held_database: Path, api: _FakeApi
+) -> None:
+    with opencode_server(held_database) as server:
+        server.move_session("ses_one", "/work/new place")
+
+    assert api.commands[1] == [
+        "/usr/bin/opencode",
+        "api",
+        "post",
+        "/api/session/ses_one/move",
+        "--data",
+        '{"directory": "/work/new place"}',
     ]
 
 

@@ -8,7 +8,10 @@ import typer
 CommandRegistrar = Callable[[typer.Typer], None]
 
 app = typer.Typer(
-    help="List, search, grep, show, log, and delete sessions stored by OpenCode.",
+    help=(
+        "List, search, grep, show, log, relocate, and delete sessions stored by "
+        "OpenCode."
+    ),
     no_args_is_help=True,
 )
 
@@ -28,6 +31,7 @@ def register_available_commands() -> None:
         "index_sessions",
         "list_sessions",
         "log_sessions",
+        "relocate_sessions",
         "search_sessions",
         "show_sessions",
     ):

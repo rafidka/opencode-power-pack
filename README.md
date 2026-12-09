@@ -34,9 +34,9 @@ The database is opened read-only with SQLite `mode=ro` and `query_only`. Only
 V2's `session_v2` and `session_message` tables are read. A V1 database is
 rejected: V2 copies V1 sessions into its own tables when it first starts and
 stops updating the V1 tables afterwards, so reading them would show stale data.
-`sessions delete` is the exception to read-only access: it does not write to
-SQLite itself but asks OpenCode to perform the change, and only against the
-database used by OpenCode's background service.
+`sessions delete` and `sessions relocate` are the exceptions to read-only
+access: they do not write to SQLite themselves but ask OpenCode to perform the
+change, and only against the database used by OpenCode's background service.
 
 ## Sessions
 
@@ -222,6 +222,39 @@ session. Sessions archived before the upgrade are still skipped by
 `sessions list`, `sessions search`, and `sessions grep` unless
 `--include-archived` or
 `--archived-only` is given.
+
+### Relocate
+
+```bash
+# After `mv ~/src/widget ~/src/acme/widget`, see what would move
+op2 sessions relocate ~/src/widget ~/src/acme/widget --dry-run
+
+# Move them
+op2 sessions relocate ~/src/widget ~/src/acme/widget --yes
+```
+
+OpenCode records each session's working directory as an absolute path and
+does not notice when that folder is moved or renamed. Sessions in a git
+repository stay attached to the repository's project, because OpenCode
+identifies a git project by its first commit, but they still point at the old
+path. Sessions in a folder that is not a git repository lose their project
+too, because OpenCode identifies such a project by its path.
+
+`sessions relocate OLD NEW` moves every session recorded in `OLD` or below it
+to the same relative place under `NEW`: a session in `OLD/packages/api` moves
+to `NEW/packages/api`. `OLD` matches whole path components only, so
+`~/src/widget` does not match `~/src/widget-old`. Archived and sub-agent
+sessions are included. `NEW` must exist and must not be inside `OLD`; `OLD`
+need not exist.
+
+Each session is moved through OpenCode's session move endpoint, which also
+assigns the session to the project that contains its new directory. OpenCode
+refuses a session whose new directory does not exist, for example a
+subfolder that was deleted during the move, and the command reports that
+session as failed and moves the rest. Confirmation, `--yes`, output formats,
+and the exit status work as in `sessions delete`. `--dry-run` lists the
+planned moves without contacting OpenCode; when piped, it prints the session
+ID, old directory, and new directory, tab-separated.
 
 ### Search
 

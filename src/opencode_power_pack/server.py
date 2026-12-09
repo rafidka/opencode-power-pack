@@ -1,7 +1,8 @@
 """Access to OpenCode's own HTTP API for the mutating session commands.
 
-Session deletion is delegated to OpenCode so that cascading rules (child
-sessions, messages, and the event log) stay owned by OpenCode instead of being
+Session deletion and relocation are delegated to OpenCode so that its rules
+(cascading to child sessions, messages, and the event log, and assigning a
+moved session to a project) stay owned by OpenCode instead of being
 reimplemented against SQLite.
 
 Requests go through ``opencode api``, which finds or starts OpenCode's shared
@@ -45,6 +46,19 @@ class OpencodeServer:
         """Delete a session and everything OpenCode cascades from it."""
         self._request("DELETE", f"/api/session/{session_id}", session_id=session_id)
 
+    def move_session(self, session_id: str, directory: str) -> None:
+        """Record ``directory`` as the session's working directory.
+
+        OpenCode rejects a directory that does not exist, and assigns the
+        session to whichever project contains the directory.
+        """
+        self._request(
+            "POST",
+            f"/api/session/{session_id}/move",
+            data={"directory": directory},
+            session_id=session_id,
+        )
+
     def info(self) -> dict[str, object]:
         """Return the service's ``/api/info``, starting the service if needed."""
         payload = self._request("GET", "/api/info")
@@ -54,11 +68,19 @@ class OpencodeServer:
         return cast(dict[str, object], payload)
 
     def _request(
-        self, method: str, path: str, *, session_id: str | None = None
+        self,
+        method: str,
+        path: str,
+        *,
+        data: dict[str, object] | None = None,
+        session_id: str | None = None,
     ) -> object:
+        command = [self.binary, "api", method.lower(), path]
+        if data is not None:
+            command += ["--data", json.dumps(data)]
         try:
             completed = subprocess.run(
-                [self.binary, "api", method.lower(), path],
+                command,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
@@ -83,7 +105,7 @@ def opencode_server(database: Path) -> Generator[OpencodeServer]:
         raise OpencodeServerError(msg)
     binary = shutil.which(_BINARY)
     if binary is None:
-        msg = f"{_BINARY} was not found on PATH; deleting sessions requires it"
+        msg = f"{_BINARY} was not found on PATH; changing sessions requires it"
         raise OpencodeServerError(msg)
     server = OpencodeServer(binary)
     pid = server.info().get("pid")
