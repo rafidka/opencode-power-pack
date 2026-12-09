@@ -10,7 +10,7 @@ CommandRegistrar = Callable[[typer.Typer], None]
 app = typer.Typer(
     help=(
         "List, search, grep, show, log, relocate, and delete sessions stored by "
-        "OpenCode."
+        "OpenCode, and find sessions whose folder was moved."
     ),
     no_args_is_help=True,
 )
@@ -34,6 +34,7 @@ def register_available_commands() -> None:
         "relocate_sessions",
         "search_sessions",
         "show_sessions",
+        "stranded_sessions",
     ):
         qualified_name = f"{package}.{module_name}"
         try:

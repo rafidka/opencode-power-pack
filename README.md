@@ -223,7 +223,7 @@ session. Sessions archived before the upgrade are still skipped by
 `--include-archived` or
 `--archived-only` is given.
 
-### Relocate
+### Stranded and relocate
 
 ```bash
 # After `mv ~/src/widget ~/src/acme/widget`, see what would move
@@ -231,14 +231,38 @@ op2 sessions relocate ~/src/widget ~/src/acme/widget --dry-run
 
 # Move them
 op2 sessions relocate ~/src/widget ~/src/acme/widget --yes
+
+# Or find every session whose folder is gone, and apply the suggestions
+op2 sessions stranded
+op2 sessions stranded | op2 sessions relocate --yes
 ```
 
 OpenCode records each session's working directory as an absolute path and
 does not notice when that folder is moved or renamed. Sessions in a git
 repository stay attached to the repository's project, because OpenCode
-identifies a git project by its first commit, but they still point at the old
-path. Sessions in a folder that is not a git repository lose their project
-too, because OpenCode identifies such a project by its path.
+identifies a git project by its first commit (or by an ID it cached in
+`.git/opencode`), but they still point at the old path. Sessions in a folder
+that is not a git repository lose their project too, because OpenCode
+identifies such a project by its path.
+
+`sessions stranded` lists every session whose directory no longer exists,
+including archived and sub-agent sessions, and suggests where it went. The
+suggestion comes from git projects, in one of two ways:
+
+- If OpenCode has been opened in the new location, the project already
+  records it.
+- Otherwise, the command looks for a folder of the same name up to three
+  levels below the old folder's parent, skipping hidden and dependency
+  folders, and accepts it only if the repository there has the same project
+  ID.
+
+Once one git project shows where a folder went, every stranded session under
+that folder gets the same destination, including sessions in subfolders that
+are not git repositories. A destination is suggested only when it is
+unambiguous and the session's directory exists under it, so folders that
+were deleted, renamed as well as moved, or copied to two places, and removed
+git worktrees, get none. When piped, it prints the session ID, directory, and
+suggested directory (`-` for none), tab-separated.
 
 `sessions relocate OLD NEW` moves every session recorded in `OLD` or below it
 to the same relative place under `NEW`: a session in `OLD/packages/api` moves
@@ -255,6 +279,14 @@ session as failed and moves the rest. Confirmation, `--yes`, output formats,
 and the exit status work as in `sessions delete`. `--dry-run` lists the
 planned moves without contacting OpenCode; when piped, it prints the session
 ID, old directory, and new directory, tab-separated.
+
+Without `OLD` and `NEW`, `relocate` reads moves from standard input: the
+tab-separated or JSON output of `sessions stranded` or of a `relocate
+--dry-run`. Each session moves to its `toDirectory` (the third tab-separated
+column); sessions without one are skipped and counted on stderr. As with
+`sessions delete`, piped input requires `--yes`. Filter the listing first,
+for example with `grep`, to apply only some of the suggestions. `sessions
+stranded | sessions delete --yes` removes stranded sessions instead.
 
 ### Search
 

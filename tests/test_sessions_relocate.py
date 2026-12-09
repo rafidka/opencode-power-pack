@@ -52,10 +52,11 @@ def new_root(tmp_path: Path) -> Path:
     return root
 
 
-def invoke(database: Path, *arguments: str) -> Result:
+def invoke(database: Path, *arguments: str, stdin: str | None = None) -> Result:
     return runner.invoke(
         app,
         ["--database", str(database), "sessions", "relocate", *arguments],
+        input=stdin,
         env={"NO_COLOR": "1"},
     )
 
@@ -174,3 +175,92 @@ def test_reports_sessions_opencode_refused(
     }
     assert outcomes["session-child"]["status"] == "failed"
     assert "Directory does not exist" in outcomes["session-child"]["error"]
+
+
+def test_reads_tab_separated_moves_and_skips_rows_without_a_destination(
+    opencode_database: Path, server: _FakeServer, new_root: Path
+) -> None:
+    piped = (
+        f"session-root\t/workspace/acme/widget\t{new_root}\n"
+        "session-child\t/workspace/acme/widget/packages/child\t-\n"
+    )
+
+    result = invoke(opencode_database, "--yes", stdin=piped)
+
+    assert result.exit_code == 0, result.output
+    assert server.moved == [("session-root", str(new_root))]
+    assert "Skipped 1 session without a destination." in result.stderr
+
+
+def test_reads_json_records_such_as_stranded_output(
+    opencode_database: Path, server: _FakeServer, new_root: Path
+) -> None:
+    records = [
+        {"id": "session-other", "directory": "/x", "toDirectory": str(new_root)},
+        {"id": "session-child", "directory": "/y", "toDirectory": None},
+    ]
+
+    as_array = invoke(opencode_database, "--yes", stdin=json.dumps(records))
+    assert as_array.exit_code == 0, as_array.output
+    as_lines = invoke(
+        opencode_database,
+        "--yes",
+        stdin="\n".join(json.dumps(record) for record in records),
+    )
+    assert as_lines.exit_code == 0, as_lines.output
+
+    assert server.moved == [("session-other", str(new_root))] * 2
+
+
+def test_a_dry_run_of_piped_moves_can_be_piped_again(
+    opencode_database: Path, server: _FakeServer, new_root: Path
+) -> None:
+    planned = invoke(
+        opencode_database, "/workspace/acme/widget", str(new_root), "--dry-run"
+    )
+    assert planned.exit_code == 0, planned.output
+
+    result = invoke(opencode_database, "--yes", stdin=planned.stdout)
+
+    assert result.exit_code == 0, result.output
+    assert len(server.moved) == 3
+
+
+def test_piped_moves_require_yes(
+    opencode_database: Path, server: _FakeServer, new_root: Path
+) -> None:
+    result = invoke(
+        opencode_database, stdin=f"session-root\t/workspace/acme/widget\t{new_root}\n"
+    )
+
+    assert result.exit_code == 2
+    assert "--yes" in result.stderr
+    assert server.moved == []
+
+
+@pytest.mark.parametrize(
+    ("stdin", "message"),
+    [
+        ("session-root\t/workspace/acme/widget\n", "stdin line 1 is not"),
+        ("session-root\t/a\trelative/path\n", "not an absolute path"),
+        ('{"id": "session-root"}', "has no toDirectory field"),
+        ("nope\t/a\t/b\n", "no session matches"),
+    ],
+)
+def test_rejects_unusable_piped_input(
+    opencode_database: Path, server: _FakeServer, stdin: str, message: str
+) -> None:
+    result = invoke(opencode_database, "--yes", stdin=stdin)
+
+    assert result.exit_code == 2
+    assert message in result.stderr
+    assert server.moved == []
+
+
+def test_requires_both_old_and_new(
+    opencode_database: Path, server: _FakeServer
+) -> None:
+    result = invoke(opencode_database, "/workspace/acme/widget", "--yes")
+
+    assert result.exit_code == 2
+    assert "both OLD and NEW" in result.stderr

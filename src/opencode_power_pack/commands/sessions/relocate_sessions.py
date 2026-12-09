@@ -1,16 +1,17 @@
 """The ``sessions relocate`` command."""
 
+import json
 import os
-from collections.abc import Sequence
+import sys
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Annotated
+from typing import IO, Annotated, cast
 
 import typer
-from pydantic import Field
 
 from ...database import OpenCodeDatabase, resolve_database_path
 from ...errors import UsageError
-from ...models import OutputFormat, RecordModel, Session
+from ...models import OutputFormat, Session
 from ...output import (
     emit_json_array,
     emit_jsonl,
@@ -18,18 +19,12 @@ from ...output import (
     emit_tsv,
     is_stdout_terminal,
 )
+from ...relocation import Relocation, plan_relocations
 from ...server import OpencodeServer
+from ...session_selectors import SessionResolver, SessionSelector
 from ._mutations import MutationVerb, apply_mutation, handle_expected_errors
 
-
-class Relocation(RecordModel):
-    """A session and the directory it would be moved to."""
-
-    session_id: str = Field(serialization_alias="id")
-    title: str | None
-    repository: str | None
-    from_directory: str
-    to_directory: str
+_NO_DIRECTORY = "-"
 
 
 def register(app: typer.Typer) -> None:
@@ -41,15 +36,17 @@ def register(app: typer.Typer) -> None:
 def relocate_sessions(
     context: typer.Context,
     old: Annotated[
-        Path,
+        Path | None,
         typer.Argument(
-            metavar="OLD", help="The directory the sessions were recorded in."
+            metavar="[OLD]", help="The directory the sessions were recorded in."
         ),
-    ],
+    ] = None,
     new: Annotated[
-        Path,
-        typer.Argument(metavar="NEW", help="The existing directory OLD was moved to."),
-    ],
+        Path | None,
+        typer.Argument(
+            metavar="[NEW]", help="The existing directory OLD was moved to."
+        ),
+    ] = None,
     dry_run: Annotated[
         bool,
         typer.Option(
@@ -71,18 +68,43 @@ def relocate_sessions(
     Use this after moving or renaming a folder, so that its sessions point at
     the folder's new location. A session recorded in OLD/sub is moved to
     NEW/sub. Archived and sub-agent sessions are included.
+
+    Without OLD and NEW, the moves are read from standard input instead, for
+    example from ``op2 sessions stranded``; sessions without a destination
+    are skipped.
     """
     from ...cli import get_app_context
 
     def run() -> None:
-        source, destination = _endpoints(old, new)
         database_path = resolve_database_path(get_app_context(context).database)
         with OpenCodeDatabase(database_path) as database:
             every_session = database.all_sessions()
-        relocations = plan_relocations(every_session, source, destination)
-        if not relocations:
-            typer.echo(f"No sessions are recorded under {source}.", err=True)
-            return
+
+        if old is not None and new is not None:
+            source, destination = _endpoints(old, new)
+            relocations = plan_relocations(every_session, source, destination)
+            if not relocations:
+                typer.echo(f"No sessions are recorded under {source}.", err=True)
+                return
+            header = f"From {source}\n  to {destination}"
+            piped = False
+        elif old is not None:
+            raise UsageError("provide both OLD and NEW, or neither and pipe moves in")
+        else:
+            if sys.stdin.isatty():
+                raise UsageError(
+                    "provide OLD and NEW, or pipe `sessions stranded` output into "
+                    "`sessions relocate`"
+                )
+            relocations = relocations_from_stdin(
+                sys.stdin, SessionResolver(every_session)
+            )
+            if not relocations:
+                typer.echo("No sessions to relocate.", err=True)
+                return
+            header = None
+            piped = True
+
         if dry_run:
             _emit_plan(relocations, output_format)
             return
@@ -93,8 +115,8 @@ def relocate_sessions(
         def apply(server: OpencodeServer, session: Session) -> None:
             server.move_session(session.id, targets[session.id].to_directory)
 
-        if not yes and is_stdout_terminal():
-            typer.echo(f"From {source}\n  to {destination}", err=True)
+        if header is not None and not yes and is_stdout_terminal():
+            typer.echo(header, err=True)
         apply_mutation(
             database_path,
             sessions,
@@ -102,40 +124,124 @@ def relocate_sessions(
             verb=MutationVerb.RELOCATE,
             apply=apply,
             confirm=not yes,
+            piped=piped,
         )
 
     handle_expected_errors(run)
 
 
-def plan_relocations(
-    sessions: Sequence[Session], source: str, destination: str
+def relocations_from_stdin(
+    stream: IO[str], resolver: SessionResolver
 ) -> tuple[Relocation, ...]:
-    """Map each session recorded under ``source`` to its place under ``destination``.
+    """Read session moves from the output of ``sessions stranded`` or a dry run.
 
-    ``source`` matches a session's directory only as a whole path component, so
-    ``/work/app`` matches ``/work/app/sub`` but not ``/work/app-old``.
+    JSON and JSON Lines records contribute their ``id`` and ``toDirectory``
+    fields. Other input is read as tab-separated lines of session ID, current
+    directory, and destination, which is what both commands print when piped.
+    A record whose destination is null or ``-`` is skipped and counted on
+    stderr, because ``sessions stranded`` prints one for every session whose
+    destination it could not infer.
     """
-    relocations: list[Relocation] = []
-    for session in sessions:
-        if session.directory is None:
+    text = stream.read()
+    if not text.strip():
+        return ()
+    if text.lstrip().startswith(("[", "{")):
+        pairs = _pairs_from_json(text)
+    else:
+        pairs = _pairs_from_tsv(text)
+
+    relocations: dict[str, Relocation] = {}
+    skipped = 0
+    for selector, destination in pairs:
+        if destination is None:
+            skipped += 1
             continue
-        directory = os.path.normpath(session.directory)
-        if directory == source:
-            target = destination
-        elif directory.startswith(source.rstrip("/") + "/"):
-            target = os.path.join(destination, os.path.relpath(directory, source))
-        else:
-            continue
-        relocations.append(
+        if not os.path.isabs(destination):
+            raise UsageError(
+                f"{selector.describe()} has a destination that is not an absolute "
+                f"path: {destination!r}"
+            )
+        session = resolver.resolve(selector)
+        relocations.setdefault(
+            session.id,
             Relocation(
                 session_id=session.id,
                 title=session.title,
                 repository=session.repository,
-                from_directory=session.directory,
-                to_directory=target,
+                from_directory=session.directory or "",
+                to_directory=os.path.normpath(destination),
+            ),
+        )
+    if skipped:
+        noun = "session" if skipped == 1 else "sessions"
+        typer.echo(f"Skipped {skipped} {noun} without a destination.", err=True)
+    return tuple(relocations.values())
+
+
+def _pairs_from_tsv(text: str) -> list[tuple[SessionSelector, str | None]]:
+    pairs: list[tuple[SessionSelector, str | None]] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        origin = f"stdin line {number}"
+        fields = [field.strip() for field in line.split("\t")]
+        if len(fields) != 3 or not fields[0]:
+            raise UsageError(
+                f"{origin} is not a tab-separated session ID, directory, and "
+                "destination; pipe `sessions stranded` or `sessions relocate "
+                "--dry-run` output"
+            )
+        destination = fields[2]
+        pairs.append(
+            (
+                SessionSelector(text=fields[0], origin=origin),
+                None if destination in {"", _NO_DIRECTORY} else destination,
             )
         )
-    return tuple(relocations)
+    return pairs
+
+
+def _pairs_from_json(text: str) -> list[tuple[SessionSelector, str | None]]:
+    try:
+        documents: list[object] = [json.loads(text)]
+    except ValueError:
+        documents = []
+        for number, line in enumerate(text.splitlines(), start=1):
+            if not line.strip():
+                continue
+            try:
+                documents.append(json.loads(line))
+            except ValueError as error:
+                raise UsageError(f"stdin line {number} is not valid JSON") from error
+
+    records: list[object] = []
+    for document in documents:
+        if isinstance(document, list):
+            records.extend(cast(list[object], document))
+        else:
+            records.append(document)
+
+    pairs: list[tuple[SessionSelector, str | None]] = []
+    for index, record in enumerate(records, start=1):
+        origin = f"stdin json record {index}"
+        if not isinstance(record, Mapping):
+            raise UsageError(f"{origin} is not a session record")
+        mapping = cast(Mapping[str, object], record)
+        identifier = mapping.get("id")
+        if not isinstance(identifier, str) or not identifier.strip():
+            raise UsageError(f"{origin} has no id field")
+        if "toDirectory" not in mapping:
+            raise UsageError(f"{origin} has no toDirectory field")
+        destination = mapping["toDirectory"]
+        if destination is not None and not isinstance(destination, str):
+            raise UsageError(f"{origin} has a toDirectory that is not a string")
+        pairs.append(
+            (
+                SessionSelector(text=identifier.strip(), origin=origin),
+                destination or None,
+            )
+        )
+    return pairs
 
 
 def _endpoints(old: Path, new: Path) -> tuple[str, str]:
