@@ -369,9 +369,9 @@ its candidates.
   worked out again. Its description asks the agent to use it on its own, so
   no prompt is needed.
 - `work-log` writes a standup or weekly update from `op2 sessions log`,
-  enriched from GitHub and, when its CLI is installed, Linear. It shows the
-  update in chat and, when configured and a Slack tool is available, sends it
-  to you on Slack.
+  enriched from GitHub and, when its CLI is installed, Linear. It groups the
+  update by project and shows it in chat. It sends it to Slack only when you
+  ask.
 - `distill` turns sessions into topic notes in `~/notes/opencode`
   (`$OP2_NOTES_DIR` to change it), a local git repository it creates on first
   use and never pushes. It updates an existing note on the same topic rather
@@ -398,8 +398,8 @@ skills themselves. Every field is optional:
 
 - `time_zone`: the zone `work-log` uses for days and its window. Defaults to
   the system zone, which on a remote machine is often UTC.
-- `slack_user_id`: your Slack user ID, for `work-log` to send the update to
-  you. Without it, the update is shown in chat only.
+- `slack_user_id`: your Slack user ID. When you ask `work-log` to post the
+  update to Slack without naming a channel, it sends it to you as a DM.
 - `exclude_repos`: repositories whose sessions `work-log` leaves out, such as
   automated jobs.
 

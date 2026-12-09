@@ -1,14 +1,14 @@
 ---
 name: work-log
-description: Write a standup or weekly update from the user's OpenCode sessions — what they worked on, grouped by ticket, with the PRs they opened — show it in chat and, when configured, send it to the user on Slack. Use when asked for a standup, a work log, a weekly update, "what did I do yesterday/this week", or a summary of recent work for a status update.
+description: Write a standup or weekly update from the user's OpenCode sessions — what they worked on, grouped by project, with the PRs they opened — show it in chat, and send it to Slack only when the user asks. Use when asked for a standup, a work log, a weekly update, "what did I do yesterday/this week", or a summary of recent work for a status update.
 ---
 
 # Work log
 
 Builds the update from `op2 sessions log`, which reports each session active in
 a window with the days it was used, the tickets it mentioned, and the pull
-requests it created. Read-only everywhere except for at most one Slack message
-to the user themselves.
+requests it created. Read-only everywhere: the update goes to chat, and to
+Slack only when the user asks for it there.
 
 ## 0. Load the settings
 
@@ -25,8 +25,8 @@ exists. Every field is optional:
 
 - `time_zone`: IANA zone for days and the window. Defaults to the system
   zone, which on a remote machine is often UTC rather than the user's.
-- `slack_user_id`: who to send the update to on Slack. Without it, the update
-  is shown in chat only.
+- `slack_user_id`: the user's own Slack ID, used as the destination when they
+  ask for the update on Slack without naming a channel or person.
 - `exclude_repos`: repositories whose sessions are not work to report, such as
   automated jobs.
 
@@ -88,42 +88,48 @@ unless they took a large part of the window.
 
 ## 4. Write it
 
-Use Slack mrkdwn so the same text works in chat and in Slack. Group by ticket,
-then put unticketed work by repository. Write outcomes, not activity: "Added
-retry backoff to the uploader (PR)" rather than "Worked on the uploader". One
-line per item, most significant first.
+Write it as Markdown for chat. Convert it to Slack mrkdwn only if it is sent
+to Slack.
+
+Group by project, not by status: do not use top-level *Done* and *In
+progress* sections. A project is the parent ticket or epic when there is one,
+for example the parent of several sub-tickets. Otherwise it is the ticket, or
+the repository for unticketed work. Name each project in plain words and add
+its ticket ID. Put the projects that took the most work first. Within a
+project, list what was finished first, then what is in progress with its next
+step, and then any blocker or open question, labelled as such. Write outcomes,
+not activity: "Added retry backoff to the uploader (PR)" rather than "Worked
+on the uploader". One line per item.
 
 Standup:
 
 ```
-*Standup: <Weekday, Mon D>* (since <window start>)
+**Standup: <Weekday, Mon D>** (since <window start>)
 
-*Done*
-• <PROJ-123 title>: <outcome>. <url|PR #N> _(merged)_
-• <repo>: <outcome>
+**<Project name> (<PROJ-100>)**
+- <outcome>. [PR #N](<url>) _(merged)_
+- _In progress:_ <where it stands, what's next>
+- _Blocked:_ <only if a session ended blocked or waiting on someone>
 
-*In progress*
-• <ticket or repo>: <where it stands, what's next>
-
-*Blockers / questions*
-• <only if a session ended blocked or waiting on someone; otherwise omit>
+**<repo> (no ticket)**
+- <outcome>
 
 _From N sessions. <gaps, e.g. "issue tracker unavailable">_
 ```
 
-A weekly update uses the same sections, titled `*Week of <Mon D>*`, and may
-run longer. Omit an empty section. Never invent outcomes: if a session's
+A weekly update uses the same layout, titled `**Week of <Mon D>**`, and may
+run longer. Never invent outcomes: if a session's
 result is unclear, say what it was about rather than what it achieved. If the
 user's instructions require messages written by an agent to carry an
 attribution line, add it at the top.
 
 ## 5. Deliver
 
-1. Show the update in chat.
-2. If `slack_user_id` is set and a Slack tool that sends messages is
-   available, send the update to that user ID, which delivers it as a direct
-   message to themselves. Confirm in one line that it was sent, or why not.
-   If either is missing, skip this step silently.
+Show the update in chat and stop there. Do not send it anywhere on your own,
+even when `slack_user_id` is set.
 
-Do not post anywhere else, including the issue tracker or channels, unless the
-user asks in this conversation.
+When the user then asks for it on Slack, convert it to mrkdwn and send it to
+the channel or person they name. If they name no destination, send it to
+`slack_user_id`, which delivers it as a direct message to themselves. Apply
+any edits they asked for first, such as dropping sections. Confirm in one line
+where it was sent. Never post to the issue tracker.
